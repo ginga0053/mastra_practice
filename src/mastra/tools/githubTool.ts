@@ -1,5 +1,6 @@
 import { createTool } from "@mastra/core/tools";
 import { z } from "zod";
+import { isRepositoryAllowed } from "../../../lib/security";
 // GitHub APIを実行するためのトークンは環境変数から取得
 const GITHUB_TOKEN = process.env.GITHUB_TOKEN;
 
@@ -28,9 +29,15 @@ export const githubCreateIssueTool = createTool({
     })),
     errors: z.array(z.string()).optional(),
   }),
-  execute: async ({ context }) => {
+  execute: async (context) => {
     // inputSchemaに従ったデータ取得
     const {owner, repo, issues} = context;
+    if (!GITHUB_TOKEN) {
+      throw new Error("GitHub integration is not configured");
+    }
+    if (!isRepositoryAllowed(owner, repo)) {
+      throw new Error("Repository is not allowed");
+    }
     const createdIssues: Array<{ issueNumber?: number; issueUrl?: string; title: string }> = [];
     const errors: string[] = [];
 
@@ -51,6 +58,7 @@ export const githubCreateIssueTool = createTool({
               title: issue.title,
               body: issue.body,
             }),
+            signal: AbortSignal.timeout(10_000),
           }
         );
         // エラーハンドリング

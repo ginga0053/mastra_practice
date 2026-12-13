@@ -1,19 +1,42 @@
 import { NextRequest, NextResponse } from "next/server";
-
+import { AuthFetchAuthSessionServer } from "@/lib/amplify-server-utils";
+import {
+  consumeRateLimit,
+  isRepositoryAllowed,
+  isTrustedOrigin,
+  workflowRequestSchema,
+} from "@/lib/security";
 
 export async function POST(request: NextRequest) {
   try {
-    // リクエストボディを取得
-    const body = await request.json();
-    const { query, owner, repo } = body;
+    if (!isTrustedOrigin(request.headers.get("origin"), request.url)) {
+      return NextResponse.json({ error: "許可されていない送信元です" }, { status: 403 });
+    }
 
+    const session = await AuthFetchAuthSessionServer();
+    const subject = session?.tokens?.idToken?.payload.sub;
+    if (typeof subject !== "string") {
+      return NextResponse.json({ error: "認証が必要です" }, { status: 401 });
+    }
 
-    // バリデーションを実施（パラメーターが不足していたらエラーを返す）
-    if (!query || !owner || !repo) {
+    const rateLimit = consumeRateLimit(subject);
+    if (!rateLimit.allowed) {
       return NextResponse.json(
-        { error: "必要なパラメータが不足しています" },
-        { status: 400 }
+        { error: "リクエストが多すぎます" },
+        {
+          status: 429,
+          headers: { "Retry-After": String(rateLimit.retryAfterSeconds) },
+        },
       );
+    }
+
+    const parsedBody = workflowRequestSchema.safeParse(await request.json());
+    if (!parsedBody.success) {
+      return NextResponse.json({ error: "入力値が不正です" }, { status: 400 });
+    }
+    const { query, owner, repo } = parsedBody.data;
+    if (!isRepositoryAllowed(owner, repo)) {
+      return NextResponse.json({ error: "許可されていないリポジトリです" }, { status: 403 });
     }
     // Mastraワークフローインスタンスを取得
     const { mastra } = await import("@/src/mastra");
@@ -24,9 +47,9 @@ export async function POST(request: NextRequest) {
     }
 
     // ワークフローを実行
-    const run = await workflow.createRunAsync();
+    const run = await workflow.createRun();
     const result = await run.start({
-      inputData: { query, owner, repo }
+      inputData: { query, owner, repo },
     });
 
     // 返却メッセージとステータスを作成
@@ -36,7 +59,7 @@ export async function POST(request: NextRequest) {
       message = "ワークフローが正常に完了しました";
       isSuccess = true;
     } else {
-      message = `${(result as any).error} ${(result as any).result.errors}`;
+      message = "ワークフローを完了できませんでした";
       isSuccess = false;
     }
 // Mastraワークフローの結果から必要な情報を抽出
@@ -63,7 +86,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json(
       {
         error: "ワークフローの実行中にエラーが発生しました",
-        details: error instanceof Error ? error.message : "エラー"
+        requestId: request.headers.get("x-amzn-trace-id") ?? undefined,
       },
       { status: 500 }
     );

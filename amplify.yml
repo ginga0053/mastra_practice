@@ -6,16 +6,16 @@ applications:
         preBuild:
           commands:
             # Node.jsのバージョンを22に設定
-            - nvm install 22
-            - nvm use 22
+            - nvm install 22.22.0
+            - nvm use 22.22.0
             # 依存ライブラリのインストール
             - npm ci
             # AWS Amplifyのバックエンドをデプロイ
             - npx ampx pipeline-deploy --branch $AWS_BRANCH --app-id $AWS_APP_ID
         build:
           commands:
-            # 環境変数の設定
-            - env | grep -e CONFLUENCE_BASE_URL -e CONFLUENCE_API_TOKEN -e CONFLUENCE_USER_EMAIL -e GITHUB_TOKEN >> .env
+            # 秘密値はAmplify Hostingの環境変数から実行時に参照する。
+            # .envへのコピーは、誤った成果物混入を防ぐため行わない。
             - npm run build
       artifacts:
         baseDirectory: .next

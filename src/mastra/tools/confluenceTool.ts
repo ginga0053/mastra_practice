@@ -1,6 +1,7 @@
 // 必要なモジュールをインポート
 import { createTool } from "@mastra/core/tools";
 import { z } from "zod";
+import { requireConfluenceSpaceKey } from "../../../lib/security";
 
 // 環境変数からAPIキーなどを取得
 const CONFLUENCE_BASE_URL = process.env.CONFLUENCE_BASE_URL || "";
@@ -9,6 +10,9 @@ const CONFLUENCE_USER_EMAIL = process.env.CONFLUENCE_USER_EMAIL || "";
 
 
 function getAuthHeaders(): Record<string, string> {
+  if (!CONFLUENCE_USER_EMAIL || !CONFLUENCE_API_TOKEN) {
+    throw new Error("Confluence credentials are not configured");
+  }
   const auth = Buffer.from(
     `${CONFLUENCE_USER_EMAIL}:${CONFLUENCE_API_TOKEN}`
   ).toString("base64");
@@ -24,7 +28,11 @@ async function callConfluenceAPI(
   endpoint: string,
   options: RequestInit = {}
 ): Promise<any> {
-  const url = `${CONFLUENCE_BASE_URL}/wiki/rest/api${endpoint}`;
+  const baseUrl = new URL(CONFLUENCE_BASE_URL);
+  if (baseUrl.protocol !== "https:") {
+    throw new Error("CONFLUENCE_BASE_URL must use HTTPS");
+  }
+  const url = new URL(`/wiki/rest/api${endpoint}`, baseUrl);
   // fetchを使ってAPIコール
   const response = await fetch(url, {
     ...options,
@@ -32,6 +40,7 @@ async function callConfluenceAPI(
       ...getAuthHeaders(),
       ...options.headers,
     },
+    signal: AbortSignal.timeout(10_000),
   });
 
 
@@ -63,12 +72,15 @@ export const confluenceSearchPagesTool = createTool({
     total: z.number().describe("検索結果の総数"),
     error: z.string().optional().describe("エラーメッセージ"),
   }),
-  execute: async ({ context }) => {
+  execute: async (context) => {
     // CQLクエリをURLエンコードしてパラメータに追加
     const params = new URLSearchParams();
     params.append("cql", context.cql);
     try {
-      // APIコール
+      // 検索対象を設定済みスペース内のページに強制的に限定する。
+      const spaceKey = requireConfluenceSpaceKey();
+      params.set("cql", `(${context.cql}) AND type = page AND space = "${spaceKey}"`);
+      params.set("limit", "10");
       const data = await callConfluenceAPI(`/search?${params.toString()}`);
       // 検索結果からページ一覧を作成
       const pages = data.results.map((result: any) => ({
@@ -104,7 +116,7 @@ export const confluenceGetPageTool = createTool({
     }),
     error: z.string().optional().describe("エラーメッセージ"),
   }),
-  execute: async ({ context }) => {
+  execute: async (context) => {
     // 入力パラメータからページIDと展開オプションを取得
     const params = new URLSearchParams();
     if (context.expand) params.append("expand", context.expand);
